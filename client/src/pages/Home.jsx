@@ -28,38 +28,66 @@ export default function Home() {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return companies;
-    return companies.filter((c) =>
-      c.name.toLowerCase().includes(query)
-    );
+    return companies.filter((c) => c.name.toLowerCase().includes(query));
   }, [companies, search]);
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen bg-vault-bg">
       <Navbar />
-      <main className="mx-auto max-w-6xl px-4 py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-slate-900">Placement Companies</h1>
-          <p className="mt-2 text-slate-600">
-            Explore recruitment processes and download experience PDFs from seniors.
-          </p>
-        </div>
+      <main className="mx-auto max-w-6xl px-4 pb-12 pt-6 sm:px-6 lg:pt-7">
+        {/* Compact Responsive Hero Section */}
+        <section className="mb-7 flex flex-col-reverse items-center justify-between gap-5 md:flex-row md:gap-8">
+          <div className="w-full max-w-xl text-center md:text-left">
+            <h1 className="text-3xl font-extrabold tracking-tight text-vault-heading sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
+              Placement Companies
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-vault-muted sm:text-base">
+              Explore recruitment rounds and read your seniors&apos; experiences.
+            </p>
 
-        <div className="mb-8">
-          <input
-            type="search"
-            placeholder="Search companies..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full max-w-md rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-          />
-        </div>
+            <div className="relative mx-auto mt-5 max-w-md md:mx-0">
+              <span className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-vault-muted">
+                <svg
+                  className="h-4 w-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+              </span>
+              <input
+                type="search"
+                placeholder="Search companies..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-xl border border-vault-border bg-white py-2.5 pl-10 pr-4 text-sm text-vault-heading shadow-sm transition placeholder:text-slate-400 focus:border-vault-accent focus:outline-none focus:ring-2 focus:ring-vault-accent/30"
+              />
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center justify-center">
+            <img
+              src="/placement-hero.png"
+              alt="Placement experiences illustration"
+              className="h-36 w-auto max-w-full object-contain drop-shadow-[0_14px_20px_rgba(76,29,149,0.16)] sm:h-44 lg:h-48"
+            />
+          </div>
+        </section>
 
         {loading ? (
           <div className="flex justify-center py-20">
             <LoadingSpinner size="lg" />
           </div>
         ) : error ? (
-          <div className="rounded-xl bg-red-50 px-4 py-3 text-red-700">{error}</div>
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-red-700">
+            {error}
+          </div>
         ) : (
           <CompanyGrid companies={filtered} />
         )}
