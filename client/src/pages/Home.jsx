@@ -34,10 +34,10 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-vault-bg">
       <Navbar />
-      <main className="mx-auto max-w-6xl px-4 pb-12 pt-6 sm:px-6 lg:pt-7">
+      <main className="mx-auto max-w-6xl px-4 pb-12 pt-5 sm:px-6 lg:pt-6">
         {/* Compact Responsive Hero Section */}
-        <section className="mb-7 flex flex-col-reverse items-center justify-between gap-5 md:flex-row md:gap-8">
-          <div className="w-full max-w-xl text-center md:text-left">
+        <section className="mb-5 flex flex-col-reverse items-center justify-between gap-4 md:flex-row md:gap-6">
+          <div className="w-full max-w-lg shrink-0 text-center md:text-left">
             <h1 className="text-3xl font-extrabold tracking-tight text-vault-heading sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
               Placement Companies
             </h1>
@@ -71,11 +71,11 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center justify-center">
+          <div className="flex shrink-0 items-center justify-center md:flex-1 md:justify-center lg:pr-6">
             <img
               src="/placement-hero.png"
               alt="Placement experiences illustration"
-              className="h-36 w-auto max-w-full object-contain drop-shadow-[0_14px_20px_rgba(76,29,149,0.16)] sm:h-44 lg:h-48"
+              className="h-40 w-auto max-w-full object-contain drop-shadow-[0_14px_20px_rgba(76,29,149,0.16)] sm:h-48 md:h-52 lg:h-64"
             />
           </div>
         </section>
