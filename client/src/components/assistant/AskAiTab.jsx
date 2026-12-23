@@ -12,24 +12,27 @@ export default function AskAiTab({
   companyName,
   messages,
   loading,
-  error,
+  retryingMessageId = null,
+  loadingStage = 'Searching placement experiences...',
   onSendQuestion,
+  onRetryQuestion,
   onOpenSource,
   openingSourceId,
 }) {
   const [input, setInput] = useState('');
   const scrollRef = useRef(null);
+  const isBusy = loading || Boolean(retryingMessageId);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, loading]);
+  }, [messages, loading, retryingMessageId]);
 
   const handleSubmit = (e) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || isBusy) return;
     setInput('');
     onSendQuestion(trimmed);
   };
@@ -67,7 +70,7 @@ export default function AskAiTab({
                     <button
                       key={q}
                       type="button"
-                      disabled={loading}
+                      disabled={isBusy}
                       onClick={() => onSendQuestion(q)}
                       className="rounded-xl border border-vault-border bg-white px-3 py-1.5 text-left text-xs font-medium text-[#6D28D9] shadow-sm transition hover:border-vault-accent hover:bg-vault-bg/60 disabled:opacity-50"
                     >
@@ -82,11 +85,34 @@ export default function AskAiTab({
 
         {messages.map((msg) => {
           if (msg.role === 'user') {
+            const isFailed = msg.status === 'failed';
+            const isRetrying = msg.status === 'retrying' || retryingMessageId === msg.id;
+
             return (
-              <div key={msg.id} className="flex justify-end">
+              <div key={msg.id} className="flex flex-col items-end gap-1.5">
                 <div className="max-w-[85%] rounded-2xl bg-vault-primary px-4 py-2.5 text-sm font-medium text-white shadow-sm sm:max-w-[75%]">
                   <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                 </div>
+
+                {isFailed && msg.error && (
+                  <div className="flex max-w-[85%] flex-wrap items-center justify-end gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 sm:max-w-[75%]">
+                    <span className="font-medium">{msg.error}</span>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onRetryQuestion?.(msg.id)}
+                      className="rounded-lg border border-vault-border bg-white px-2.5 py-1 text-xs font-semibold text-[#6D28D9] shadow-sm transition hover:bg-vault-surface disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {isRetrying && (
+                  <span className="text-[11px] font-medium text-[#6D28D9]">
+                    Retrying this question...
+                  </span>
+                )}
               </div>
             );
           }
@@ -188,7 +214,7 @@ export default function AskAiTab({
           );
         })}
 
-        {loading && (
+        {isBusy && (
           <div className="flex items-start gap-3">
             <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-vault-bg text-[#6D28D9]">
               <svg className="h-4 w-4 animate-pulse" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -201,18 +227,12 @@ export default function AskAiTab({
                 <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-vault-accent" />
                 <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-vault-accent [animation-delay:150ms]" />
                 <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-vault-accent [animation-delay:300ms]" />
-                <span className="ml-1">Checking {companyName} records...</span>
+                <span className="ml-1">{loadingStage}</span>
               </div>
             </div>
           </div>
         )}
       </div>
-
-      {error && (
-        <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-          {error}
-        </div>
-      )}
 
       {/* Rounded Input Bar */}
       <form
@@ -228,14 +248,14 @@ export default function AskAiTab({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          disabled={loading}
+          disabled={isBusy}
           maxLength={1000}
           placeholder={`Ask about ${companyName}...`}
           className="max-h-28 min-h-[36px] flex-1 resize-none bg-transparent px-2.5 py-1.5 text-sm text-gray-800 placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
         />
         <button
           type="submit"
-          disabled={loading || !input.trim()}
+          disabled={isBusy || !input.trim()}
           aria-label="Send question"
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-vault-primary text-white shadow-sm transition hover:bg-vault-primaryHover disabled:cursor-not-allowed disabled:opacity-45"
         >

@@ -82,10 +82,10 @@ export default function ExperienceAnalysisTab({
       <div className="flex flex-col items-center justify-center py-14 text-center">
         <div className="h-9 w-9 animate-spin rounded-full border-2 border-vault-primary border-t-transparent" />
         <p className="mt-3 text-sm font-medium text-slate-900">
-          Analysing {companyName} senior placement experiences...
+          Analysing available experiences...
         </p>
         <p className="mt-1 text-xs text-slate-600">
-          Computing deterministic topic frequencies and extracting reported questions
+          Computing topic frequencies and extracting reported questions for {companyName}
         </p>
       </div>
     );

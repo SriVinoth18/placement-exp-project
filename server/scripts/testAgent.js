@@ -9,9 +9,11 @@ import {
   StudyPlannerError,
 } from '../services/studyPlanner.js';
 import {
+  generateCompanyInsights,
   runPlacementAgent,
   validateAndSanitizeCitations,
 } from '../services/placementAgent.js';
+import { buildPlacementAgentSystemInstruction } from '../prompts/placementAgentPrompt.js';
 
 const SYNTHETIC_COMPANY = {
   _id: '507f1f77bcf86cd799439011',
@@ -767,7 +769,60 @@ async function runTests() {
     assert.equal(res.activities.length, 0);
   }
 
-  console.log('PlaceVault Agent deterministic test suite: All 20 checks passed');
+  // 21. Plan-mode system instruction forbids Markdown tables and full schedule repetition
+  {
+    const instruction = buildPlacementAgentSystemInstruction({
+      companyName: 'AcmeTech',
+      mode: 'plan',
+      preferences: { daysAvailable: 5, hoursPerDay: 3, preferredLanguage: 'Java', weakTopics: ['Arrays'] },
+    });
+    assert.match(instruction, /DO NOT repeat the full day-wise schedule table/i);
+    assert.match(instruction, /DO NOT output Markdown tables/i);
+    assert.match(instruction, /3 to 5 actionable bullet-point recommendations/i);
+  }
+
+  // 22. Lazy insights handles a single transient 503 failure safely
+  {
+    let insightCalls = 0;
+    const flakyClient = {
+      models: {
+        generateContent: async () => {
+          insightCalls += 1;
+          if (insightCalls === 1) {
+            const err = new Error('Model temporarily unavailable');
+            err.status = 503;
+            throw err;
+          }
+          return {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'General Recommendation: Focus on Coding and SQL.' }],
+                },
+              },
+            ],
+          };
+        },
+      },
+    };
+
+    const insightsRes = await generateCompanyInsights({
+      companyId: SYNTHETIC_COMPANY._id,
+      deps: {
+        findCompanyById: async () => SYNTHETIC_COMPANY,
+        findExperiencesByCompany: async () => [],
+        analyzeCompanyTopics: async () => ({ topics: [] }),
+        geminiClient: flakyClient,
+      },
+    });
+
+    assert.equal(insightCalls, 2);
+    assert.equal(insightsRes.success, true);
+    assert.match(insightsRes.insights, /General Recommendation/);
+  }
+
+  console.log('PlaceVault Agent deterministic test suite: All 22 checks passed');
 }
 
 runTests().catch((err) => {

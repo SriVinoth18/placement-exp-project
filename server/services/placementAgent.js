@@ -20,10 +20,10 @@ export const AGENT_MODES = Object.freeze(['ask', 'analyse', 'plan']);
 
 const MAX_MODEL_TURNS = 5;
 const MAX_TOOL_EXECUTIONS = 8;
-const DEFAULT_OVERALL_TIMEOUT_MS = 45000;
-const DEFAULT_MODEL_TIMEOUT_MS = 20000;
-const DEFAULT_TOOL_TIMEOUT_MS = 15000;
-const DEFAULT_INSIGHTS_TIMEOUT_MS = 15000;
+const DEFAULT_OVERALL_TIMEOUT_MS = 65000;
+const DEFAULT_MODEL_TIMEOUT_MS = 25000;
+const DEFAULT_TOOL_TIMEOUT_MS = 25000;
+const DEFAULT_INSIGHTS_TIMEOUT_MS = 25000;
 
 export { extractStructuredReportedQuestions };
 
@@ -342,7 +342,7 @@ function buildEffectiveUserPrompt(mode, sanitizedMessage, preferences) {
     const days = preferences?.daysAvailable;
     const hours = preferences?.hoursPerDay;
     if (days !== undefined && hours !== undefined) {
-      return `Create a personalized ${days}-day preparation schedule with ${hours} hours per day based on the company data and my preferences.`;
+      return `Generate a ${days}-day preparation schedule with ${hours} hours per day using generateStudySchedule, then provide a concise personalized strategy introduction and 3 to 5 actionable bullet-point recommendations (without repeating the full day-wise schedule or using Markdown tables).`;
     }
     return 'Help me create a personalized preparation plan for this company.';
   }
@@ -399,6 +399,7 @@ export async function runDeterministicExperienceAnalysis({
   companyId,
   deps = {},
   cache = defaultKnowledgeCache,
+  timeouts = {},
 } = {}) {
   const requestId = crypto.randomUUID();
   const startedAt = Date.now();
@@ -465,7 +466,35 @@ export async function runDeterministicExperienceAnalysis({
     };
   }
 
-  const corpus = await cache.getOrBuildCompanyKnowledge({ company, experiences });
+  let corpus;
+  try {
+    corpus = await withTimeout(
+      cache.getOrBuildCompanyKnowledge({ company, experiences }),
+      timeouts.toolMs || DEFAULT_TOOL_TIMEOUT_MS,
+      'Experience analysis timed out while loading placement documents'
+    );
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError' || /timed out/i.test(String(err?.message || ''));
+    const errorStatus = isTimeout ? 'AGENT_TIMEOUT' : 'ANALYSIS_ERROR';
+    logDevTimingDiagnostics({
+      requestId,
+      mode: 'analyse_deterministic',
+      analysisDurationMs: Date.now() - startedAt,
+      retrievalDurationMs: Date.now() - retrievalStart,
+      cacheHit: false,
+      modelCallDurationMs: 0,
+      modelCalls: 0,
+      errorCategory: errorStatus,
+    });
+    return buildErrorResponse({
+      status: errorStatus,
+      message: isTimeout
+        ? 'Analysing placement experiences took too long while reading PDF files. Please try again.'
+        : 'Unable to complete experience analysis right now. Please try again.',
+      mode: 'analyse',
+      companyName: company.name,
+    });
+  }
   const retrievalDurationMs = Date.now() - retrievalStart;
 
   const context = createRequestContext({
@@ -689,25 +718,42 @@ export async function generateCompanyInsights({
 
   const model = deps.model || getGeminiModel();
   const modelStart = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), modelTimeoutMs);
+  let modelCalls = 0;
 
   try {
-    const response = await withTimeout(
-      geminiClient.models.generateContent({
-        model,
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        config: {
-          systemInstruction,
-          maxOutputTokens: 700,
-          temperature: 0.3,
-          abortSignal: controller.signal,
-          httpOptions: { timeout: modelTimeoutMs },
-        },
-      }),
-      modelTimeoutMs,
-      'Insights model request timed out'
-    );
+    let response;
+    for (let retry = 0; retry <= 1; retry++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), modelTimeoutMs);
+      try {
+        modelCalls += 1;
+        response = await withTimeout(
+          geminiClient.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: {
+              systemInstruction,
+              maxOutputTokens: 700,
+              temperature: 0.3,
+              abortSignal: controller.signal,
+              httpOptions: { timeout: modelTimeoutMs },
+            },
+          }),
+          modelTimeoutMs,
+          'Insights model request timed out'
+        );
+        break;
+      } catch (modelErr) {
+        const errStatus = modelErr?.status || modelErr?.statusCode || modelErr?.cause?.status;
+        if (retry === 0 && (errStatus === 502 || errStatus === 503)) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          continue;
+        }
+        throw modelErr;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
     const modelCallDurationMs = Date.now() - modelStart;
     if (response?.promptFeedback?.blockReason) {
@@ -737,7 +783,7 @@ export async function generateCompanyInsights({
       retrievalDurationMs,
       cacheHit: Boolean(corpus.cacheHit),
       modelCallDurationMs,
-      modelCalls: 1,
+      modelCalls,
       errorCategory: null,
     });
 
@@ -754,7 +800,7 @@ export async function generateCompanyInsights({
         analysisDurationMs: Date.now() - startedAt,
         retrievalDurationMs,
         modelCallDurationMs,
-        modelCalls: 1,
+        modelCalls,
       },
     };
   } catch (err) {
@@ -766,7 +812,7 @@ export async function generateCompanyInsights({
       retrievalDurationMs,
       cacheHit: Boolean(corpus.cacheHit),
       modelCallDurationMs: Date.now() - modelStart,
-      modelCalls: 1,
+      modelCalls,
       errorCategory: classified.status,
     });
     return buildErrorResponse({
@@ -776,12 +822,10 @@ export async function generateCompanyInsights({
       companyName: company.name,
       meta: {
         requestId,
-        modelCalls: 1,
+        modelCalls,
         processingTimeMs: Date.now() - startedAt,
       },
     });
-  } finally {
-    clearTimeout(timer);
   }
 }
 

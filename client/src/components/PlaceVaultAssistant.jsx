@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import axios from 'axios';
 import api from '../services/api';
+import {
+  AI_REQUEST_TIMEOUTS,
+  appendPendingUserQuestion,
+  attachAssistantReplyToQuestion,
+  executeIdempotentAnalysisGet,
+  getSafeAiErrorMessage,
+  isRequestAborted,
+  markUserMessageFailed,
+  markUserMessageRetrying,
+} from '../services/aiRequestHelper';
 import { previewCitationPdf } from '../services/pdfPreview';
 import { useAuth } from '../context/AuthContext';
 import AskAiTab from './assistant/AskAiTab';
@@ -115,7 +124,8 @@ export default function PlaceVaultAssistant({ company }) {
   // Ask AI state
   const [askMessages, setAskMessages] = useState([]);
   const [askLoading, setAskLoading] = useState(false);
-  const [askError, setAskError] = useState(null);
+  const [retryingMessageId, setRetryingMessageId] = useState(null);
+  const [askLoadingStage, setAskLoadingStage] = useState('Searching placement experiences...');
 
   // Experience analysis deterministic state
   const [analysisData, setAnalysisData] = useState(null);
@@ -165,7 +175,8 @@ export default function PlaceVaultAssistant({ company }) {
     setActiveTab('ask');
     setAskMessages([]);
     setAskLoading(false);
-    setAskError(null);
+    setRetryingMessageId(null);
+    setAskLoadingStage('Searching placement experiences...');
     setAnalysisData(null);
     setAnalysisLoading(false);
     setAnalysisError(null);
@@ -181,6 +192,25 @@ export default function PlaceVaultAssistant({ company }) {
       abortAllRequests();
     };
   }, [companyId, userKey, abortAllRequests]);
+
+  // Reflect Ask AI stages accurately without fabricating intermediate tool events
+  useEffect(() => {
+    if (!askLoading && !retryingMessageId) {
+      return undefined;
+    }
+
+    setAskLoadingStage(
+      retryingMessageId
+        ? 'Preparing your answer...'
+        : 'Searching placement experiences...'
+    );
+
+    const timer = setTimeout(() => {
+      setAskLoadingStage('Preparing your answer...');
+    }, 2500);
+
+    return () => clearTimeout(timer);
+  }, [askLoading, retryingMessageId]);
 
   const executeRequest = useCallback(
     async (channel, requestFn) => {
@@ -214,17 +244,16 @@ export default function PlaceVaultAssistant({ company }) {
   );
 
   const handleSendQuestion = async (questionText) => {
-    if (!companyId || askLoading) return;
+    if (!companyId || askLoading || retryingMessageId) return;
 
     const callEpoch = requestEpochRef.current;
-    const userMsg = {
-      id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      role: 'user',
-      text: questionText,
-    };
+    let targetMessageId;
 
-    setAskError(null);
-    setAskMessages((prev) => [...prev, userMsg]);
+    setAskMessages((prev) => {
+      const appended = appendPendingUserQuestion(prev, questionText);
+      targetMessageId = appended.messageId;
+      return appended.messages;
+    });
     setAskLoading(true);
 
     try {
@@ -232,7 +261,7 @@ export default function PlaceVaultAssistant({ company }) {
         api.post(
           `/api/ai/companies/${targetId}/agent`,
           { mode: 'ask', message: questionText },
-          { signal }
+          { signal, timeout: AI_REQUEST_TIMEOUTS.ask }
         )
       );
 
@@ -243,24 +272,70 @@ export default function PlaceVaultAssistant({ company }) {
         data.message ||
         `No matching details were found in the available ${companyName} records.`;
 
-      setAskMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          role: 'assistant',
+      setAskMessages((prev) =>
+        attachAssistantReplyToQuestion(prev, targetMessageId, {
           text: aiText,
           sources: data.sources || [],
           activities: data.activities || [],
-        },
-      ]);
+        })
+      );
     } catch (err) {
-      if (axios.isCancel(err) || err?.name === 'CanceledError' || requestEpochRef.current !== callEpoch) {
+      if (isRequestAborted(err) || requestEpochRef.current !== callEpoch) {
         return;
       }
-      setAskError(getSafeClientErrorMessage(err));
+      const errMsg = getSafeAiErrorMessage(err);
+      setAskMessages((prev) => markUserMessageFailed(prev, targetMessageId, errMsg));
     } finally {
       if (requestEpochRef.current === callEpoch) {
         setAskLoading(false);
+      }
+    }
+  };
+
+  const handleRetryQuestion = async (messageId) => {
+    if (!companyId || askLoading || retryingMessageId) return;
+
+    const failedMsg = askMessages.find(
+      (msg) => msg.id === messageId && msg.role === 'user' && msg.status === 'failed'
+    );
+    if (!failedMsg) return;
+
+    const callEpoch = requestEpochRef.current;
+    setRetryingMessageId(messageId);
+    setAskMessages((prev) => markUserMessageRetrying(prev, messageId));
+
+    try {
+      const data = await executeRequest('ask', (targetId, signal) =>
+        api.post(
+          `/api/ai/companies/${targetId}/agent`,
+          { mode: 'ask', message: failedMsg.text },
+          { signal, timeout: AI_REQUEST_TIMEOUTS.ask }
+        )
+      );
+
+      if (!data || requestEpochRef.current !== callEpoch) return;
+
+      const aiText =
+        data.answer ||
+        data.message ||
+        `No matching details were found in the available ${companyName} records.`;
+
+      setAskMessages((prev) =>
+        attachAssistantReplyToQuestion(prev, messageId, {
+          text: aiText,
+          sources: data.sources || [],
+          activities: data.activities || [],
+        })
+      );
+    } catch (err) {
+      if (isRequestAborted(err) || requestEpochRef.current !== callEpoch) {
+        return;
+      }
+      const errMsg = getSafeAiErrorMessage(err);
+      setAskMessages((prev) => markUserMessageFailed(prev, messageId, errMsg));
+    } finally {
+      if (requestEpochRef.current === callEpoch) {
+        setRetryingMessageId(null);
       }
     }
   };
@@ -275,7 +350,16 @@ export default function PlaceVaultAssistant({ company }) {
 
     try {
       const data = await executeRequest('analyse', (targetId, signal) =>
-        api.get(`/api/ai/companies/${targetId}/analysis`, { signal })
+        executeIdempotentAnalysisGet({
+          signal,
+          maxRetries: 1,
+          backoffMs: 600,
+          requestFn: (reqSignal) =>
+            api.get(`/api/ai/companies/${targetId}/analysis`, {
+              signal: reqSignal,
+              timeout: AI_REQUEST_TIMEOUTS.analysis,
+            }),
+        })
       );
 
       if (!data || requestEpochRef.current !== callEpoch) return;
@@ -287,10 +371,10 @@ export default function PlaceVaultAssistant({ company }) {
 
       setAnalysisData(data);
     } catch (err) {
-      if (axios.isCancel(err) || err?.name === 'CanceledError' || requestEpochRef.current !== callEpoch) {
+      if (isRequestAborted(err) || requestEpochRef.current !== callEpoch) {
         return;
       }
-      setAnalysisError(getSafeClientErrorMessage(err));
+      setAnalysisError(getSafeAiErrorMessage(err));
     } finally {
       if (requestEpochRef.current === callEpoch) {
         analysisInFlightRef.current = false;
@@ -308,7 +392,11 @@ export default function PlaceVaultAssistant({ company }) {
 
     try {
       const data = await executeRequest('insights', (targetId, signal) =>
-        api.post(`/api/ai/companies/${targetId}/insights`, {}, { signal })
+        api.post(
+          `/api/ai/companies/${targetId}/insights`,
+          {},
+          { signal, timeout: AI_REQUEST_TIMEOUTS.insights }
+        )
       );
 
       if (!data || requestEpochRef.current !== callEpoch) return;
@@ -328,12 +416,12 @@ export default function PlaceVaultAssistant({ company }) {
         data,
       });
     } catch (err) {
-      if (axios.isCancel(err) || err?.name === 'CanceledError' || requestEpochRef.current !== callEpoch) {
+      if (isRequestAborted(err) || requestEpochRef.current !== callEpoch) {
         return;
       }
       setInsightsState({
         loading: false,
-        error: getSafeClientErrorMessage(err),
+        error: getSafeAiErrorMessage(err),
         data: null,
       });
     } finally {
@@ -378,7 +466,7 @@ export default function PlaceVaultAssistant({ company }) {
               strongTopics: prefs.strongTopics || [],
             },
           },
-          { signal }
+          { signal, timeout: AI_REQUEST_TIMEOUTS.plan }
         )
       );
 
@@ -391,10 +479,10 @@ export default function PlaceVaultAssistant({ company }) {
 
       setStudyPlanData(data);
     } catch (err) {
-      if (axios.isCancel(err) || err?.name === 'CanceledError' || requestEpochRef.current !== callEpoch) {
+      if (isRequestAborted(err) || requestEpochRef.current !== callEpoch) {
         return;
       }
-      setPlanError(getSafeClientErrorMessage(err));
+      setPlanError(getSafeAiErrorMessage(err));
     } finally {
       if (requestEpochRef.current === callEpoch) {
         setPlanLoading(false);
@@ -480,8 +568,10 @@ export default function PlaceVaultAssistant({ company }) {
             companyName={companyName}
             messages={askMessages}
             loading={askLoading}
-            error={askError}
+            retryingMessageId={retryingMessageId}
+            loadingStage={askLoadingStage}
             onSendQuestion={handleSendQuestion}
+            onRetryQuestion={handleRetryQuestion}
             onOpenSource={handleOpenSource}
             openingSourceId={openingSourceId}
           />

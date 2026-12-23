@@ -26,7 +26,9 @@ export function buildPlacementAgentSystemInstruction({
       '- Obtain company context (getCompanyDetails and/or getRecruitmentRounds) and call generateStudySchedule.',
       '- If daysAvailable (1-30) or hoursPerDay (0.5-12) is missing from both the message and preferences, ask the student clearly for those values instead of guessing.',
       '- Never override or silently alter the time allocations or durations returned by generateStudySchedule.',
-      '- Present the explanation clearly and label recommendations as recommendations.',
+      '- The user interface already renders the full day-by-day schedule accordion separately, so DO NOT repeat the full day-wise schedule table and DO NOT output Markdown tables (never use | Day | columns or |:---| separator syntax).',
+      '- Instead, write only: (1) a concise personalized introduction (1-2 sentences), and (2) 3 to 5 actionable bullet-point recommendations covering the student\'s weak topics, preferred programming language (if specified), and short revision/interview tips for this company\'s rounds.',
+      '- Clearly label recommendations as General Recommendation.',
     ].join('\n'),
   };
 

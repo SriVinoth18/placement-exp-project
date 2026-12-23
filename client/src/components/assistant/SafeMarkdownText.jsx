@@ -1,4 +1,5 @@
 import React from 'react';
+import { parseMarkdownBlocks } from './markdownParser';
 
 // Matches inline code, citation pills, bold+italic (***...***), bold (**...**),
 // and strict *italic* (requiring non-space inside delimiters so 2 * n math is untouched)
@@ -94,114 +95,107 @@ function renderInlineSegments(text, sourceMap, onOpenSource) {
 
 export default function SafeMarkdownText({ text = '', sources = [], onOpenSource }) {
   const sourceMap = new Map(sources.map((s) => [String(s.sourceId).toUpperCase(), s]));
-  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = parseMarkdownBlocks(text);
 
-  const elements = [];
-  let idx = 0;
-
-  while (idx < lines.length) {
-    const trimmed = lines[idx].trim();
-
-    if (!trimmed) {
-      idx += 1;
-      continue;
-    }
-
-    // Fenced code block
-    if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim();
-      const codeLines = [];
-      idx += 1;
-      while (idx < lines.length && !lines[idx].trim().startsWith('```')) {
-        codeLines.push(lines[idx]);
-        idx += 1;
-      }
-      idx += 1; // Skip closing ```
-      elements.push(
-        <div
-          key={`code-${idx}`}
-          className="my-2 overflow-hidden rounded-xl border border-slate-800 bg-slate-900"
-        >
-          {lang && (
-            <div className="border-b border-slate-800 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-slate-300">
-              {lang}
+  return (
+    <div className="space-y-1">
+      {blocks.map((block, idx) => {
+        if (block.type === 'code') {
+          return (
+            <div
+              key={`code-${idx}`}
+              className="my-2 overflow-hidden rounded-xl border border-slate-800 bg-slate-900"
+            >
+              {block.lang && (
+                <div className="border-b border-slate-800 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-slate-300">
+                  {block.lang}
+                </div>
+              )}
+              <pre className="overflow-x-auto p-3 text-xs leading-relaxed text-slate-100">
+                <code>{block.content}</code>
+              </pre>
             </div>
-          )}
-          <pre className="overflow-x-auto p-3 text-xs leading-relaxed text-slate-100">
-            <code>{codeLines.join('\n')}</code>
-          </pre>
-        </div>
-      );
-      continue;
-    }
+          );
+        }
 
-    // Horizontal rule (---, ***, ___)
-    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
-      elements.push(<hr key={`hr-${idx}`} className="my-3 border-vault-border/80" />);
-      idx += 1;
-      continue;
-    }
+        if (block.type === 'hr') {
+          return <hr key={`hr-${idx}`} className="my-3 border-vault-border/80" />;
+        }
 
-    // Headings
-    if (/^#{1,4}\s+/.test(trimmed)) {
-      const headingText = trimmed.replace(/^#{1,4}\s+/, '');
-      elements.push(
-        <h4 key={`h-${idx}`} className="mb-1 mt-2.5 text-sm font-bold text-slate-900">
-          {renderInlineSegments(headingText, sourceMap, onOpenSource)}
-        </h4>
-      );
-      idx += 1;
-      continue;
-    }
+        if (block.type === 'table') {
+          return (
+            <div
+              key={`table-${idx}`}
+              className="my-2 overflow-x-auto rounded-xl border border-vault-border bg-white"
+            >
+              <table className="min-w-full divide-y divide-vault-bg text-left text-xs">
+                <thead className="bg-vault-surface text-slate-900">
+                  <tr>
+                    {block.headers.map((headerCell, hIdx) => (
+                      <th key={hIdx} className="px-3 py-2 font-semibold">
+                        {renderInlineSegments(headerCell, sourceMap, onOpenSource)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                {block.rows.length > 0 && (
+                  <tbody className="divide-y divide-vault-bg text-gray-800">
+                    {block.rows.map((rowCells, rIdx) => (
+                      <tr key={rIdx} className="align-top">
+                        {block.headers.map((_, cIdx) => (
+                          <td key={cIdx} className="px-3 py-2">
+                            {renderInlineSegments(rowCells[cIdx] ?? '', sourceMap, onOpenSource)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          );
+        }
 
-    // Bullet list
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items = [];
-      while (idx < lines.length && /^[-*•]\s+/.test(lines[idx].trim())) {
-        items.push(lines[idx].trim().replace(/^[-*•]\s+/, ''));
-        idx += 1;
-      }
-      elements.push(
-        <ul
-          key={`ul-${idx}`}
-          className="my-1.5 list-disc space-y-1 pl-5 text-sm leading-relaxed text-gray-800"
-        >
-          {items.map((item, itemIdx) => (
-            <li key={itemIdx}>{renderInlineSegments(item, sourceMap, onOpenSource)}</li>
-          ))}
-        </ul>
-      );
-      continue;
-    }
+        if (block.type === 'heading') {
+          return (
+            <h4 key={`h-${idx}`} className="mb-1 mt-2.5 text-sm font-bold text-slate-900">
+              {renderInlineSegments(block.content, sourceMap, onOpenSource)}
+            </h4>
+          );
+        }
 
-    // Numbered list
-    if (/^\d+[.)]\s+/.test(trimmed)) {
-      const items = [];
-      while (idx < lines.length && /^\d+[.)]\s+/.test(lines[idx].trim())) {
-        items.push(lines[idx].trim().replace(/^\d+[.)]\s+/, ''));
-        idx += 1;
-      }
-      elements.push(
-        <ol
-          key={`ol-${idx}`}
-          className="my-1.5 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-gray-800"
-        >
-          {items.map((item, itemIdx) => (
-            <li key={itemIdx}>{renderInlineSegments(item, sourceMap, onOpenSource)}</li>
-          ))}
-        </ol>
-      );
-      continue;
-    }
+        if (block.type === 'ul') {
+          return (
+            <ul
+              key={`ul-${idx}`}
+              className="my-1.5 list-disc space-y-1 pl-5 text-sm leading-relaxed text-gray-800"
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx}>{renderInlineSegments(item, sourceMap, onOpenSource)}</li>
+              ))}
+            </ul>
+          );
+        }
 
-    // Regular paragraph
-    elements.push(
-      <p key={`p-${idx}`} className="my-1.5 break-words text-sm leading-relaxed text-gray-800">
-        {renderInlineSegments(trimmed, sourceMap, onOpenSource)}
-      </p>
-    );
-    idx += 1;
-  }
+        if (block.type === 'ol') {
+          return (
+            <ol
+              key={`ol-${idx}`}
+              className="my-1.5 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-gray-800"
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx}>{renderInlineSegments(item, sourceMap, onOpenSource)}</li>
+              ))}
+            </ol>
+          );
+        }
 
-  return <div className="space-y-1">{elements}</div>;
+        return (
+          <p key={`p-${idx}`} className="my-1.5 break-words text-sm leading-relaxed text-gray-800">
+            {renderInlineSegments(block.content, sourceMap, onOpenSource)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
