@@ -14,10 +14,11 @@ function truncatePassage(text, maxChars = MAX_PASSAGE_CHARS) {
   return `${trimmed.slice(0, maxChars - 3).trim()}...`;
 }
 
-function buildSafeSourceLabel(companyName, year, pageNumber) {
-  const yearPart = year ? `, ${year}` : '';
-  const pagePart = pageNumber ? `, Page ${pageNumber}` : '';
-  return `${companyName} Placement Experience${yearPart}${pagePart}`;
+function buildSafeSourceLabel(companyName, year, pageNumber, documentNumber = null) {
+  const docPart = documentNumber ? `Experience ${documentNumber}` : 'Experience';
+  const yearPart = year ? ` (${year})` : '';
+  const pagePart = pageNumber ? ` · Page ${pageNumber}` : '';
+  return `${companyName} ${docPart}${yearPart}${pagePart}`;
 }
 
 export function createAgentToolExecutors(context) {
@@ -110,7 +111,9 @@ export function createAgentToolExecutors(context) {
         role: item.role ? sanitizeText(String(item.role)).sanitizedText : '',
       });
 
-      return {
+      const passageText = truncatePassage(sanitizedPassage.sanitizedText);
+
+      const entry = {
         sourceId: source.sourceId,
         sourceLabel: source.label,
         experienceId: source.experienceId,
@@ -118,8 +121,14 @@ export function createAgentToolExecutors(context) {
         year: source.year,
         role: source.role,
         similarityScore: item.similarityScore,
-        passage: truncatePassage(sanitizedPassage.sanitizedText),
+        passage: passageText,
       };
+
+      if (typeof context.recordPassage === 'function') {
+        context.recordPassage(entry);
+      }
+
+      return entry;
     }).filter(Boolean);
 
     return {

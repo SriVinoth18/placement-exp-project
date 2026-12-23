@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { createPartFromFunctionResponse } from '@google/genai';
 import Company from '../models/Company.js';
@@ -12,6 +13,8 @@ import {
 } from './agentToolDeclarations.js';
 import { buildPlacementAgentSystemInstruction } from '../prompts/placementAgentPrompt.js';
 import { sanitizeText } from './textSanitizer.js';
+import { extractStructuredReportedQuestions } from './reportedQuestionsExtractor.js';
+import { analyzeTopicsFromDocuments } from './topicAnalysisService.js';
 
 export const AGENT_MODES = Object.freeze(['ask', 'analyse', 'plan']);
 
@@ -20,6 +23,9 @@ const MAX_TOOL_EXECUTIONS = 8;
 const DEFAULT_OVERALL_TIMEOUT_MS = 45000;
 const DEFAULT_MODEL_TIMEOUT_MS = 20000;
 const DEFAULT_TOOL_TIMEOUT_MS = 15000;
+const DEFAULT_INSIGHTS_TIMEOUT_MS = 15000;
+
+export { extractStructuredReportedQuestions };
 
 function stableStringify(value) {
   if (value === null || typeof value !== 'object') {
@@ -32,30 +38,57 @@ function stableStringify(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
 }
 
+function logDevTimingDiagnostics(diagnostics) {
+  if (process.env.NODE_ENV === 'production' || process.env.SUPPRESS_DEV_DIAGNOSTICS === 'true') {
+    return;
+  }
+  console.debug('[PlaceVault AI Timing]', JSON.stringify(diagnostics));
+}
+
 function classifyAgentGeminiError(err) {
   const status = err?.status || err?.statusCode || err?.cause?.status;
   const msg = String(err?.message || '').toLowerCase();
   const code = String(err?.code || err?.cause?.code || '').toUpperCase();
 
-  if (status === 504 || err?.name === 'AbortError' || msg.includes('timeout') || msg.includes('aborted')) {
+  if (
+    status === 504 ||
+    err?.name === 'AbortError' ||
+    msg.includes('timeout') ||
+    msg.includes('aborted')
+  ) {
     return {
       status: 'AGENT_TIMEOUT',
       message: 'The AI assistant timed out while processing your request. Please try again.',
     };
   }
-  if (status === 429 || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate limit')) {
+  if (
+    status === 429 ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit')
+  ) {
     return {
       status: 'QUOTA_EXCEEDED',
       message: 'AI quota or rate limit exceeded. Please try again shortly.',
     };
   }
-  if (status === 401 || status === 403 || msg.includes('api key') || msg.includes('api_key_invalid')) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    msg.includes('api key') ||
+    msg.includes('api_key_invalid')
+  ) {
     return {
       status: 'GEMINI_CONFIGURATION_ERROR',
       message: 'AI service configuration is invalid or unauthorized.',
     };
   }
-  if (status === 404 || status === 503 || msg.includes('unavailable') || msg.includes('not found')) {
+  if (
+    status === 404 ||
+    status === 503 ||
+    msg.includes('unavailable') ||
+    msg.includes('not found')
+  ) {
     return {
       status: 'MODEL_UNAVAILABLE',
       message: 'The configured AI model is currently unavailable.',
@@ -99,7 +132,7 @@ function extractVisibleTextFromResponse(response) {
 
 /**
  * Validates all [S#] citations in the model's answer against actually retrieved sources.
- * Strips/corrects nonexistent source references so hallucinated citations never reach the user.
+ * Strips nonexistent source references so hallucinated citations never reach the user.
  */
 export function validateAndSanitizeCitations(answerText, registeredSources = []) {
   if (typeof answerText !== 'string' || !answerText.trim()) {
@@ -114,7 +147,6 @@ export function validateAndSanitizeCitations(answerText, registeredSources = [])
   const citedSet = new Set();
   const removedInvalid = [];
 
-  // Handle single or comma-separated source groups like [S1] or [S1, S2]
   const cleaned = answerText.replace(/\[([^\]]*\bS\d+\b[^\]]*)\]/gi, (fullMatch, inner) => {
     const tokens = inner.split(',').map((t) => t.trim());
     const allLookLikeSourceIds = tokens.every((t) => /^S\d+$/i.test(t));
@@ -171,8 +203,11 @@ async function withTimeout(promise, timeoutMs, timeoutMessage) {
 
 function createRequestContext({ company, experienceCount, mode, preferences, deps, cache }) {
   const sourceMap = new Map();
+  const documentNumbers = new Map();
   const sources = [];
   const activities = [];
+  const retrievedPassages = [];
+  const retrievedPassageKeys = new Set();
   const coverage = {
     totalExperiences: experienceCount,
     eligibleExperiences: 0,
@@ -189,9 +224,22 @@ function createRequestContext({ company, experienceCount, mode, preferences, dep
     cache,
     sources,
     activities,
+    retrievedPassages,
     topicStatistics: null,
     studyPlan: null,
     coverage,
+    recordPassage(entry) {
+      if (!entry?.sourceId || retrievedPassageKeys.has(entry.sourceId)) {
+        return;
+      }
+      retrievedPassageKeys.add(entry.sourceId);
+      retrievedPassages.push({
+        sourceId: entry.sourceId,
+        pageNumber: entry.pageNumber,
+        year: entry.year,
+        passage: entry.passage,
+      });
+    },
     updateCoverage(partial) {
       if (typeof partial.totalExperiences === 'number') {
         coverage.totalExperiences = partial.totalExperiences;
@@ -215,20 +263,29 @@ function createRequestContext({ company, experienceCount, mode, preferences, dep
         );
       }
     },
-    registerSource({ companyName, experienceId, pageNumber, chunkIndex, year, role }) {
-      const dedupKey = `${experienceId}:${pageNumber}:${chunkIndex}`;
+    registerSource({ companyName, experienceId, pageNumber, year, role }) {
+      const expKey = String(experienceId || '');
+      if (!documentNumbers.has(expKey)) {
+        documentNumbers.set(expKey, documentNumbers.size + 1);
+      }
+      const documentNumber = documentNumbers.get(expKey);
+
+      // Deduplicate identical document/page references while preserving inline citation mapping
+      const dedupKey = `${expKey}:${pageNumber || 0}`;
       if (sourceMap.has(dedupKey)) {
         return sourceMap.get(dedupKey);
       }
+
       const sourceId = `S${sources.length + 1}`;
       const entry = {
         sourceId,
+        documentNumber,
         companyName,
-        experienceId,
+        experienceId: expKey,
         pageNumber,
         year: year ?? null,
         role: role || '',
-        label: buildSafeSourceLabel(companyName, year, pageNumber),
+        label: buildSafeSourceLabel(companyName, year, pageNumber, documentNumber),
       };
       sourceMap.set(dedupKey, entry);
       sources.push(entry);
@@ -247,6 +304,7 @@ function buildErrorResponse({
   sources = [],
   activities = [],
   topicStatistics = [],
+  reportedQuestions = [],
   studyPlan = null,
   coverage = {
     totalExperiences: 0,
@@ -266,6 +324,7 @@ function buildErrorResponse({
     sources,
     activities,
     topicStatistics,
+    reportedQuestions,
     studyPlan,
     coverage,
     ...(meta ? { meta } : {}),
@@ -290,6 +349,442 @@ function buildEffectiveUserPrompt(mode, sanitizedMessage, preferences) {
   return '';
 }
 
+async function resolveCompanyAndExperiences(companyId, deps = {}) {
+  if (!companyId) {
+    return { errorStatus: 'INVALID_COMPANY', errorMessage: 'A valid companyId is required.' };
+  }
+
+  if (!deps.findCompanyById && !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return { errorStatus: 'INVALID_COMPANY', errorMessage: 'Invalid company identifier.' };
+  }
+
+  const company = deps.findCompanyById
+    ? await deps.findCompanyById(companyId)
+    : await Company.findById(companyId)
+        .select('_id name slug description website isActive rounds')
+        .lean();
+
+  if (!company) {
+    return { errorStatus: 'INVALID_COMPANY', errorMessage: 'Selected company was not found.' };
+  }
+
+  if (company.isActive === false) {
+    return {
+      errorStatus: 'INACTIVE_COMPANY',
+      errorMessage: 'Selected company is currently inactive.',
+      companyName: company.name,
+    };
+  }
+
+  return { company };
+}
+
+async function loadCompanyExperiencesList(companyId, deps = {}) {
+  if (typeof deps.findExperiencesByCompany === 'function') {
+    return deps.findExperiencesByCompany(companyId);
+  }
+  return Experience.find({ company: companyId })
+    .select(
+      '_id company title year role description cloudinaryUrl cloudinaryPublicId pdfUrl fileName downloadCount updatedAt createdAt'
+    )
+    .sort({ createdAt: -1 })
+    .lean();
+}
+
+/**
+ * Computes deterministic Experience Analysis (topics, coverage, reported questions,
+ * and deduplicated source badges) WITHOUT waiting on Gemini.
+ */
+export async function runDeterministicExperienceAnalysis({
+  companyId,
+  deps = {},
+  cache = defaultKnowledgeCache,
+} = {}) {
+  const requestId = crypto.randomUUID();
+  const startedAt = Date.now();
+
+  const resolved = await resolveCompanyAndExperiences(companyId, deps);
+  if (!resolved.company) {
+    return buildErrorResponse({
+      status: resolved.errorStatus,
+      message: resolved.errorMessage,
+      mode: 'analyse',
+      companyName: resolved.companyName || null,
+    });
+  }
+
+  const { company } = resolved;
+  const retrievalStart = Date.now();
+  const experiences = await loadCompanyExperiencesList(company._id, deps);
+
+  if (!experiences.length) {
+    const durationMs = Date.now() - startedAt;
+    logDevTimingDiagnostics({
+      requestId,
+      mode: 'analyse_deterministic',
+      analysisDurationMs: durationMs,
+      retrievalDurationMs: Date.now() - retrievalStart,
+      cacheHit: false,
+      modelCallDurationMs: 0,
+      modelCalls: 0,
+      errorCategory: null,
+    });
+
+    return {
+      success: true,
+      status: 'EMPTY_KNOWLEDGE_BASE',
+      mode: 'analyse',
+      companyName: company.name,
+      answer: '',
+      sources: [],
+      activities: [
+        {
+          toolName: 'getTopicFrequency',
+          label: 'Checked placement experiences',
+          status: 'success',
+          durationMs,
+        },
+      ],
+      topicStatistics: [],
+      reportedQuestions: [],
+      studyPlan: null,
+      coverage: {
+        totalExperiences: 0,
+        eligibleExperiences: 0,
+        failedExperiences: 0,
+        excludedExperiences: 0,
+      },
+      meta: {
+        requestId,
+        cacheHit: false,
+        analysisDurationMs: durationMs,
+        retrievalDurationMs: Date.now() - retrievalStart,
+        modelCallDurationMs: 0,
+        modelCalls: 0,
+      },
+    };
+  }
+
+  const corpus = await cache.getOrBuildCompanyKnowledge({ company, experiences });
+  const retrievalDurationMs = Date.now() - retrievalStart;
+
+  const context = createRequestContext({
+    company,
+    experienceCount: experiences.length,
+    mode: 'analyse',
+    preferences: {},
+    deps,
+    cache,
+  });
+
+  context.updateCoverage({
+    totalExperiences: corpus.totalExperiences ?? experiences.length,
+    eligibleExperiences: corpus.processedExperiences ?? 0,
+    failedExperiences: corpus.failedExperiences ?? 0,
+    excludedExperiences: corpus.excludedForPrivacy ?? 0,
+  });
+
+  const topicAnalysis = deps.analyzeCompanyTopics
+    ? await deps.analyzeCompanyTopics({ companyId: company._id, cache })
+    : analyzeTopicsFromDocuments(corpus.eligibleDocuments);
+
+  const topicStatistics = topicAnalysis?.topics || [];
+
+  // Register unique document/page sources and extract complete reported questions
+  const passagesForExtraction = [];
+  for (const chunk of corpus.eligibleChunks || []) {
+    const cleanChunk = sanitizeText(chunk.text || '');
+    if (cleanChunk.needsReview) continue;
+
+    const source = context.registerSource({
+      companyName: company.name,
+      experienceId: String(chunk.experienceId),
+      pageNumber: chunk.pageNumber,
+      year: chunk.year ?? null,
+      role: chunk.role || '',
+    });
+
+    passagesForExtraction.push({
+      sourceId: source.sourceId,
+      passage: cleanChunk.sanitizedText,
+    });
+  }
+
+  const reportedQuestions = extractStructuredReportedQuestions(passagesForExtraction);
+  const analysisDurationMs = Date.now() - startedAt;
+
+  logDevTimingDiagnostics({
+    requestId,
+    mode: 'analyse_deterministic',
+    analysisDurationMs,
+    retrievalDurationMs,
+    cacheHit: Boolean(corpus.cacheHit),
+    modelCallDurationMs: 0,
+    modelCalls: 0,
+    errorCategory: null,
+  });
+
+  return {
+    success: true,
+    status: corpus.processedExperiences > 0 ? 'SUCCESS' : 'INSUFFICIENT_EVIDENCE',
+    mode: 'analyse',
+    companyName: company.name,
+    answer: '',
+    sources: context.sources,
+    activities: [
+      {
+        toolName: 'getTopicFrequency',
+        label: 'Analysed placement topics',
+        status: 'success',
+        durationMs: analysisDurationMs,
+      },
+    ],
+    topicStatistics,
+    reportedQuestions,
+    studyPlan: null,
+    coverage: context.coverage,
+    meta: {
+      requestId,
+      cacheHit: Boolean(corpus.cacheHit),
+      analysisDurationMs,
+      retrievalDurationMs,
+      modelCallDurationMs: 0,
+      modelCalls: 0,
+    },
+  };
+}
+
+/**
+ * Lazily generates concise AI preparation insights from the already-cached
+ * company knowledge without re-running PDF extraction or overwriting deterministic stats.
+ */
+export async function generateCompanyInsights({
+  companyId,
+  deps = {},
+  cache = defaultKnowledgeCache,
+  timeouts = {},
+} = {}) {
+  const requestId = crypto.randomUUID();
+  const startedAt = Date.now();
+  const modelTimeoutMs = timeouts.modelMs || DEFAULT_INSIGHTS_TIMEOUT_MS;
+
+  const resolved = await resolveCompanyAndExperiences(companyId, deps);
+  if (!resolved.company) {
+    return buildErrorResponse({
+      status: resolved.errorStatus,
+      message: resolved.errorMessage,
+      mode: 'analyse',
+      companyName: resolved.companyName || null,
+    });
+  }
+
+  const { company } = resolved;
+
+  const geminiClient =
+    deps.geminiClient !== undefined
+      ? deps.geminiClient
+      : isGeminiConfigured()
+        ? getGeminiClient()
+        : null;
+
+  if (!geminiClient) {
+    logDevTimingDiagnostics({
+      requestId,
+      mode: 'analyse_insights',
+      analysisDurationMs: Date.now() - startedAt,
+      retrievalDurationMs: 0,
+      cacheHit: false,
+      modelCallDurationMs: 0,
+      modelCalls: 0,
+      errorCategory: 'MISSING_GEMINI_CONFIG',
+    });
+    return buildErrorResponse({
+      status: 'MISSING_GEMINI_CONFIG',
+      message: 'AI insights are currently unavailable because Gemini is not configured.',
+      mode: 'analyse',
+      companyName: company.name,
+    });
+  }
+
+  const retrievalStart = Date.now();
+  const experiences = await loadCompanyExperiencesList(company._id, deps);
+  const corpus = experiences.length
+    ? await cache.getOrBuildCompanyKnowledge({ company, experiences })
+    : {
+        totalExperiences: 0,
+        processedExperiences: 0,
+        failedExperiences: 0,
+        excludedForPrivacy: 0,
+        eligibleChunks: [],
+        eligibleDocuments: [],
+        cacheHit: false,
+      };
+  const retrievalDurationMs = Date.now() - retrievalStart;
+
+  const context = createRequestContext({
+    company,
+    experienceCount: experiences.length,
+    mode: 'analyse',
+    preferences: {},
+    deps,
+    cache,
+  });
+
+  const topicAnalysis = deps.analyzeCompanyTopics
+    ? await deps.analyzeCompanyTopics({ companyId: company._id, cache })
+    : analyzeTopicsFromDocuments(corpus.eligibleDocuments);
+
+  const excerptLines = [];
+  for (const chunk of (corpus.eligibleChunks || []).slice(0, 6)) {
+    const clean = sanitizeText(chunk.text || '');
+    if (clean.needsReview) continue;
+    const source = context.registerSource({
+      companyName: company.name,
+      experienceId: String(chunk.experienceId),
+      pageNumber: chunk.pageNumber,
+      year: chunk.year ?? null,
+      role: chunk.role || '',
+    });
+    excerptLines.push(`[${source.sourceId}] ${clean.sanitizedText.slice(0, 650)}`);
+  }
+
+  const roundsSummary = (company.rounds || [])
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((r) => `Round ${r.order}: ${r.name}${r.duration ? ` (${r.duration})` : ''}`)
+    .join('\n');
+
+  const topicsSummary = (topicAnalysis?.topics || [])
+    .slice(0, 8)
+    .map((t) => `${t.topic}: ${t.mentionCount}/${t.totalExperiences} (${t.percentage}%)`)
+    .join(', ');
+
+  if (excerptLines.length === 0 && !roundsSummary) {
+    return {
+      success: true,
+      status: 'INSUFFICIENT_EVIDENCE',
+      mode: 'analyse',
+      companyName: company.name,
+      insights: `Not enough senior experience passages or round details are available yet to generate preparation insights for ${company.name}.`,
+      sources: [],
+    };
+  }
+
+  const systemInstruction = buildPlacementAgentSystemInstruction({
+    companyName: company.name,
+    mode: 'analyse',
+  });
+
+  const prompt = [
+    `Provide concise, practical preparation insights for a student preparing for ${company.name}.`,
+    'Base every claim strictly on the verified company rounds, topic frequencies, and untrusted senior experience excerpts below.',
+    'Cite excerpts using [S1], [S2], etc., keep the summary concise (3–5 bullet points), and clearly label advice as General Recommendation.',
+    '',
+    roundsSummary ? `Recruitment Rounds:\n${roundsSummary}` : 'Recruitment Rounds: None listed.',
+    topicsSummary ? `Topic Mentions:\n${topicsSummary}` : 'Topic Mentions: None available.',
+    excerptLines.length
+      ? `Sanitized Senior Excerpts:\n${excerptLines.join('\n\n')}`
+      : 'Sanitized Senior Excerpts: None available.',
+  ].join('\n\n');
+
+  const model = deps.model || getGeminiModel();
+  const modelStart = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), modelTimeoutMs);
+
+  try {
+    const response = await withTimeout(
+      geminiClient.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          systemInstruction,
+          maxOutputTokens: 700,
+          temperature: 0.3,
+          abortSignal: controller.signal,
+          httpOptions: { timeout: modelTimeoutMs },
+        },
+      }),
+      modelTimeoutMs,
+      'Insights model request timed out'
+    );
+
+    const modelCallDurationMs = Date.now() - modelStart;
+    if (response?.promptFeedback?.blockReason) {
+      return buildErrorResponse({
+        status: 'BLOCKED_RESPONSE',
+        message: 'Unable to display AI insights due to safety filtering.',
+        mode: 'analyse',
+        companyName: company.name,
+      });
+    }
+
+    const rawText = extractVisibleTextFromResponse(response);
+    if (!rawText) {
+      return buildErrorResponse({
+        status: 'EMPTY_RESPONSE',
+        message: 'AI insights returned an empty response.',
+        mode: 'analyse',
+        companyName: company.name,
+      });
+    }
+
+    const { sanitizedAnswer } = validateAndSanitizeCitations(rawText, context.sources);
+    logDevTimingDiagnostics({
+      requestId,
+      mode: 'analyse_insights',
+      analysisDurationMs: Date.now() - startedAt,
+      retrievalDurationMs,
+      cacheHit: Boolean(corpus.cacheHit),
+      modelCallDurationMs,
+      modelCalls: 1,
+      errorCategory: null,
+    });
+
+    return {
+      success: true,
+      status: 'SUCCESS',
+      mode: 'analyse',
+      companyName: company.name,
+      insights: sanitizedAnswer,
+      sources: context.sources,
+      meta: {
+        requestId,
+        cacheHit: Boolean(corpus.cacheHit),
+        analysisDurationMs: Date.now() - startedAt,
+        retrievalDurationMs,
+        modelCallDurationMs,
+        modelCalls: 1,
+      },
+    };
+  } catch (err) {
+    const classified = classifyAgentGeminiError(err);
+    logDevTimingDiagnostics({
+      requestId,
+      mode: 'analyse_insights',
+      analysisDurationMs: Date.now() - startedAt,
+      retrievalDurationMs,
+      cacheHit: Boolean(corpus.cacheHit),
+      modelCallDurationMs: Date.now() - modelStart,
+      modelCalls: 1,
+      errorCategory: classified.status,
+    });
+    return buildErrorResponse({
+      status: classified.status,
+      message: classified.message,
+      mode: 'analyse',
+      companyName: company.name,
+      meta: {
+        requestId,
+        modelCalls: 1,
+        processingTimeMs: Date.now() - startedAt,
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Executes the PlaceVault Gemini function-calling and RAG agent loop.
  */
@@ -302,6 +797,7 @@ export async function runPlacementAgent({
   cache = defaultKnowledgeCache,
   timeouts = {},
 } = {}) {
+  const requestId = crypto.randomUUID();
   const startedAt = Date.now();
   const overallTimeoutMs = timeouts.overallMs || DEFAULT_OVERALL_TIMEOUT_MS;
   const modelTimeoutMs = timeouts.modelMs || DEFAULT_MODEL_TIMEOUT_MS;
@@ -312,14 +808,6 @@ export async function runPlacementAgent({
       status: 'INVALID_INPUT',
       message: `Unsupported agent mode "${String(mode)}". Expected one of: ${AGENT_MODES.join(', ')}.`,
       mode: String(mode || ''),
-    });
-  }
-
-  if (!companyId) {
-    return buildErrorResponse({
-      status: 'INVALID_COMPANY',
-      message: 'A valid companyId is required.',
-      mode,
     });
   }
 
@@ -340,35 +828,17 @@ export async function runPlacementAgent({
     });
   }
 
-  // Validate MongoDB ID unless a custom lookup dependency is injected for unit testing
-  if (!deps.findCompanyById && !mongoose.Types.ObjectId.isValid(String(companyId))) {
+  const resolved = await resolveCompanyAndExperiences(companyId, deps);
+  if (!resolved.company) {
     return buildErrorResponse({
-      status: 'INVALID_COMPANY',
-      message: 'Invalid company identifier.',
+      status: resolved.errorStatus,
+      message: resolved.errorMessage,
       mode,
+      companyName: resolved.companyName || null,
     });
   }
 
-  const company = deps.findCompanyById
-    ? await deps.findCompanyById(companyId)
-    : await Company.findById(companyId).select('_id name slug description website isActive rounds').lean();
-
-  if (!company) {
-    return buildErrorResponse({
-      status: 'INVALID_COMPANY',
-      message: 'Selected company was not found.',
-      mode,
-    });
-  }
-
-  if (company.isActive === false) {
-    return buildErrorResponse({
-      status: 'INACTIVE_COMPANY',
-      message: 'Selected company is currently inactive.',
-      mode,
-      companyName: company.name,
-    });
-  }
+  const { company } = resolved;
 
   const experienceCount =
     typeof deps.countExperiences === 'function'
@@ -418,6 +888,7 @@ export async function runPlacementAgent({
 
   const executedCallCache = new Map();
   let modelCalls = 0;
+  let totalModelDurationMs = 0;
   let toolExecutions = 0;
   let nudgedForEvidence = false;
   let finalAnswer = '';
@@ -446,6 +917,7 @@ export async function runPlacementAgent({
       for (let retry = 0; retry <= 1; retry++) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), callTimeoutMs);
+        const modelStart = Date.now();
         try {
           modelCalls += 1;
           response = await withTimeout(
@@ -464,8 +936,10 @@ export async function runPlacementAgent({
             callTimeoutMs,
             'Model request timed out'
           );
+          totalModelDurationMs += Date.now() - modelStart;
           break;
         } catch (modelErr) {
+          totalModelDurationMs += Date.now() - modelStart;
           const errStatus = modelErr?.status || modelErr?.statusCode || modelErr?.cause?.status;
           const canRetryTransient =
             retry === 0 &&
@@ -513,7 +987,6 @@ export async function runPlacementAgent({
           });
         }
 
-        // Preserve exact model content parts, call IDs, ordering, and any thought signatures
         if (candidateContent) {
           contents.push(candidateContent);
         } else {
@@ -577,9 +1050,10 @@ export async function runPlacementAgent({
             activityStatus = 'error';
             toolResult = {
               status: 'TOOL_ERROR',
-              error: toolErr?.name === 'AbortError'
-                ? 'Tool execution timed out.'
-                : 'Tool execution failed.',
+              error:
+                toolErr?.name === 'AbortError'
+                  ? 'Tool execution timed out.'
+                  : 'Tool execution failed.',
             };
           }
 
@@ -622,7 +1096,6 @@ export async function runPlacementAgent({
         });
       }
 
-      // Enforce that analyse mode (and factual ask mode) gathers supporting tool evidence
       const missingRequiredEvidence =
         (mode === 'analyse' && context.activities.length === 0) ||
         (mode === 'ask' &&
@@ -683,6 +1156,22 @@ export async function runPlacementAgent({
     const { sanitizedAnswer, citedSourceIds, removedInvalidCitations } =
       validateAndSanitizeCitations(finalAnswer, context.sources);
 
+    const reportedQuestions =
+      mode === 'analyse'
+        ? extractStructuredReportedQuestions(context.retrievedPassages)
+        : [];
+
+    const totalMs = Date.now() - startedAt;
+    logDevTimingDiagnostics({
+      requestId,
+      mode,
+      analysisDurationMs: totalMs,
+      modelCallDurationMs: totalModelDurationMs,
+      modelCalls,
+      toolExecutions,
+      errorCategory: null,
+    });
+
     return {
       success: true,
       status: 'SUCCESS',
@@ -692,14 +1181,16 @@ export async function runPlacementAgent({
       sources: context.sources,
       activities: context.activities,
       topicStatistics: context.topicStatistics || [],
+      reportedQuestions,
       studyPlan: context.studyPlan,
       coverage: context.coverage,
       meta: {
+        requestId,
         modelCalls,
         toolExecutions,
         citedSourceIds,
         removedInvalidCitationsCount: removedInvalidCitations.length,
-        processingTimeMs: Date.now() - startedAt,
+        processingTimeMs: totalMs,
       },
     };
   } catch (err) {
@@ -708,6 +1199,15 @@ export async function runPlacementAgent({
       err?.status || err?.statusCode || err?.code || err?.name || 'UNKNOWN'
     );
     const classified = classifyAgentGeminiError(err);
+    logDevTimingDiagnostics({
+      requestId,
+      mode,
+      analysisDurationMs: Date.now() - startedAt,
+      modelCallDurationMs: totalModelDurationMs,
+      modelCalls,
+      toolExecutions,
+      errorCategory: classified.status,
+    });
     return buildErrorResponse({
       status: classified.status,
       message: classified.message,
@@ -719,6 +1219,7 @@ export async function runPlacementAgent({
       studyPlan: context.studyPlan,
       coverage: context.coverage,
       meta: {
+        requestId,
         modelCalls,
         toolExecutions,
         processingTimeMs: Date.now() - startedAt,

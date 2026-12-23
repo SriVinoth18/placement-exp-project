@@ -23,7 +23,7 @@ export default function ExperienceList({ experiences = [] }) {
 
   if (!experiences.length) {
     return (
-      <div className="rounded-2xl border border-vault-border bg-white p-6 text-sm text-vault-muted shadow-sm">
+      <div className="rounded-2xl border border-vault-border bg-white p-6 text-sm text-slate-600 shadow-sm">
         No experience PDFs uploaded for this company yet.
       </div>
     );
@@ -37,8 +37,8 @@ export default function ExperienceList({ experiences = [] }) {
           className="flex flex-col gap-4 rounded-2xl border border-vault-border bg-white p-5 shadow-sm transition hover:border-vault-accent hover:shadow-md sm:flex-row sm:items-center sm:justify-between"
         >
           <div className="min-w-0">
-            <h4 className="font-semibold text-vault-heading">{exp.title}</h4>
-            <div className="mt-1 flex flex-wrap gap-2 text-sm text-vault-muted">
+            <h4 className="font-semibold text-slate-900">{exp.title}</h4>
+            <div className="mt-1 flex flex-wrap gap-2 text-sm text-slate-600">
               {exp.year && <span>Year: {exp.year}</span>}
               {exp.role && <span>• Role: {exp.role}</span>}
               {exp.college && <span>• {exp.college}</span>}

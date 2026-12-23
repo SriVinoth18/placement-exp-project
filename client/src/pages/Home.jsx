@@ -38,10 +38,10 @@ export default function Home() {
         {/* Compact Responsive Hero Section */}
         <section className="mb-5 flex flex-col-reverse items-center justify-between gap-4 md:flex-row md:gap-6">
           <div className="w-full max-w-lg shrink-0 text-center md:text-left">
-            <h1 className="text-3xl font-extrabold tracking-tight text-vault-heading sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
+            <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
               Placement Companies
             </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-vault-muted sm:text-base">
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-700 sm:text-base">
               Explore recruitment rounds and read your seniors&apos; experiences.
             </p>
 
@@ -66,7 +66,7 @@ export default function Home() {
                 placeholder="Search companies..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-xl border border-vault-border bg-white py-2.5 pl-10 pr-4 text-sm text-vault-heading shadow-sm transition placeholder:text-slate-400 focus:border-vault-accent focus:outline-none focus:ring-2 focus:ring-vault-accent/30"
+                className="w-full rounded-xl border border-vault-border bg-white py-2.5 pl-10 pr-4 text-sm text-gray-800 shadow-sm transition placeholder:text-slate-500 focus:border-vault-accent focus:outline-none focus:ring-2 focus:ring-vault-accent/30"
               />
             </div>
           </div>

@@ -27,11 +27,11 @@ export default function CompanyCard({ company }) {
           </div>
         )}
       </div>
-      <h3 className="text-center text-lg font-bold text-vault-heading transition-colors group-hover:text-vault-primary">
+      <h3 className="text-center text-lg font-bold text-slate-900 transition-colors group-hover:text-vault-primary">
         {company.name}
       </h3>
       {company.description && (
-        <p className="mt-2 line-clamp-2 text-center text-sm leading-relaxed text-vault-muted">
+        <p className="mt-2 line-clamp-2 text-center text-sm leading-relaxed text-slate-700">
           {company.description}
         </p>
       )}

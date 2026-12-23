@@ -11,6 +11,7 @@ import adminRoutes from './routes/admin.js';
 import adminAuthRoutes from './routes/adminAuth.js';
 import { initCloudinary } from './config/cloudinary.js';
 import adminExperiencesRoutes from './routes/adminExperiences.js';
+import aiRoutes from './routes/ai.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +41,7 @@ app.use('/api/experiences', experienceDownloadRouter);
 app.use('/api/admin/auth', adminAuthRoutes);
 app.use('/api/admin/experiences', adminExperiencesRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/ai', aiRoutes);
 
 app.use((err, _req, res, _next) => {
   console.error('Unhandled error:', err);

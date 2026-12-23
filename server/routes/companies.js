@@ -2,6 +2,7 @@ import { Router } from 'express';
 import Company from '../models/Company.js';
 import Experience from '../models/Experience.js';
 import { verifyFirebaseToken } from '../middleware/verifyFirebaseToken.js';
+import { loadPdfBufferFromExperience } from '../services/pdfExtractor.js';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -107,5 +108,26 @@ experienceDownloadRouter.get('/:id/download', verifyFirebaseToken, async (req, r
   } catch (error) {
     console.error('Download error:', error);
     res.status(500).json({ message: 'Failed to download experience' });
+  }
+});
+
+// Preview endpoint for inline AI citation viewing (does NOT increment downloadCount or expose Cloudinary URLs)
+experienceDownloadRouter.get('/:id/preview', verifyFirebaseToken, async (req, res) => {
+  try {
+    const experience = await Experience.findById(req.params.id)
+      .select('_id company title year cloudinaryUrl pdfUrl')
+      .lean();
+    if (!experience) {
+      return res.status(404).json({ message: 'Experience not found' });
+    }
+
+    const { buffer } = await loadPdfBufferFromExperience(experience);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="placement-experience.pdf"');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.send(buffer);
+  } catch (error) {
+    console.error('Preview error:', error?.code || error?.message || 'PREVIEW_FAILED');
+    return res.status(502).json({ message: 'Failed to load PDF preview' });
   }
 });

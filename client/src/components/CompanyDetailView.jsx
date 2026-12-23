@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import RoundTimeline from './RoundTimeline';
 import ExperienceList from './ExperienceList';
+import PlaceVaultAssistant from './PlaceVaultAssistant';
 
 export default function CompanyDetailView({ company }) {
   const [logoError, setLogoError] = useState(false);
@@ -29,11 +30,11 @@ export default function CompanyDetailView({ company }) {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="text-2xl font-bold tracking-tight text-vault-heading sm:text-3xl">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             {company.name}
           </h1>
           {company.description && (
-            <p className="mt-2.5 leading-relaxed text-vault-muted">{company.description}</p>
+            <p className="mt-2.5 leading-relaxed text-slate-700">{company.description}</p>
           )}
           {company.website && (
             <a
@@ -61,15 +62,17 @@ export default function CompanyDetailView({ company }) {
         </div>
       </div>
 
+      <PlaceVaultAssistant key={company._id} company={company} />
+
       <section className="mt-10">
-        <h2 className="mb-6 text-xl font-bold tracking-tight text-vault-heading sm:text-2xl">
+        <h2 className="mb-6 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
           Recruitment Process
         </h2>
         <RoundTimeline rounds={company.rounds} />
       </section>
 
       <section className="mt-10">
-        <h2 className="mb-6 text-xl font-bold tracking-tight text-vault-heading sm:text-2xl">
+        <h2 className="mb-6 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
           Experience PDFs
         </h2>
         <ExperienceList experiences={company.experiences} />

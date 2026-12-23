@@ -4,6 +4,36 @@ const MIN_HOURS_PER_DAY = 0.5;
 const MAX_HOURS_PER_DAY = 12;
 const MAX_TOPIC_LIST_LENGTH = 20;
 
+export const SUPPORTED_LANGUAGES = Object.freeze([
+  'Java',
+  'Python',
+  'C++',
+  'C',
+  'JavaScript',
+]);
+
+function normalizePreferredLanguage(rawLanguage) {
+  if (rawLanguage === undefined || rawLanguage === null) {
+    return '';
+  }
+  if (typeof rawLanguage !== 'string') {
+    throw new StudyPlannerError('preferredLanguage must be a string.');
+  }
+  const trimmed = normalizeTopicLabel(rawLanguage);
+  if (!trimmed || trimmed.toLowerCase() === 'no preference') {
+    return '';
+  }
+  const matched = SUPPORTED_LANGUAGES.find(
+    (lang) => lang.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (!matched) {
+    throw new StudyPlannerError(
+      `Unsupported preferredLanguage. Choose one of: ${SUPPORTED_LANGUAGES.join(', ')}, or No preference.`
+    );
+  }
+  return matched;
+}
+
 export class StudyPlannerError extends Error {
   constructor(message, { code = 'INVALID_SCHEDULE_INPUT', statusCode = 400 } = {}) {
     super(message);
@@ -68,11 +98,7 @@ export function validateScheduleInputs({
     );
   }
 
-  if (preferredLanguage !== undefined && preferredLanguage !== null && typeof preferredLanguage !== 'string') {
-    throw new StudyPlannerError('preferredLanguage must be a string.');
-  }
-
-  const cleanLanguage = normalizeTopicLabel(preferredLanguage).slice(0, 40);
+  const cleanLanguage = normalizePreferredLanguage(preferredLanguage);
   const cleanStrong = sanitizeTopicList(strongTopics, 'strongTopics');
   const cleanWeak = sanitizeTopicList(weakTopics, 'weakTopics');
 

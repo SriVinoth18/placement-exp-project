@@ -1,7 +1,7 @@
 export default function RoundTimeline({ rounds = [] }) {
   if (!rounds.length) {
     return (
-      <div className="rounded-2xl border border-vault-border bg-white p-6 text-sm text-vault-muted shadow-sm">
+      <div className="rounded-2xl border border-vault-border bg-white p-6 text-sm text-slate-600 shadow-sm">
         No recruitment rounds have been added for this company yet.
       </div>
     );
@@ -18,7 +18,7 @@ export default function RoundTimeline({ rounds = [] }) {
           </span>
           <div className="rounded-2xl border border-vault-border bg-white p-5 shadow-sm transition hover:border-vault-accent/60 hover:shadow-md">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h4 className="text-lg font-semibold text-vault-heading">{round.name}</h4>
+              <h4 className="text-lg font-semibold text-slate-900">{round.name}</h4>
               {round.duration && (
                 <span className="rounded-full bg-vault-bg px-3 py-0.5 text-xs font-semibold text-vault-primary">
                   {round.duration}
@@ -26,7 +26,7 @@ export default function RoundTimeline({ rounds = [] }) {
               )}
             </div>
             {round.description && (
-              <p className="mt-2 text-sm leading-relaxed text-vault-muted">{round.description}</p>
+              <p className="mt-2 text-sm leading-relaxed text-slate-700">{round.description}</p>
             )}
             {round.tips && (
               <p className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
