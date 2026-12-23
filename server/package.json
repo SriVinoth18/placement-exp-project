@@ -12,7 +12,8 @@
     "test:retrieval": "node scripts/testRetrieval.js",
     "test:agent": "node scripts/testAgent.js",
     "test:agent:live": "node scripts/testAgentLive.js",
-    "test:ai:api": "node scripts/testAiApi.js"
+    "test:ai:api": "node scripts/testAiApi.js",
+    "test:auth": "node scripts/testAuth.js"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

@@ -16,19 +16,20 @@ export function setTokenGetter(getter) {
 }
 
 api.interceptors.request.use(async (config) => {
-  const isAdminRequest = config.url && (config.url.startsWith('/api/admin') || config.url.includes('/api/admin'));
+  const isAdminRequest =
+    config.url && (config.url.startsWith('/api/admin') || config.url.includes('/api/admin'));
 
   if (isAdminRequest) {
-    const adminToken = localStorage.getItem('adminToken');
-    if (adminToken) {
-      config.headers.Authorization = `Bearer ${adminToken}`;
-    }
-  } else {
-    if (tokenGetter) {
-      const token = await tokenGetter();
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
+    if (!config.headers.Authorization) {
+      const adminToken = localStorage.getItem('adminToken');
+      if (adminToken) {
+        config.headers.Authorization = `Bearer ${adminToken}`;
       }
+    }
+  } else if (!config.headers.Authorization && tokenGetter) {
+    const token = await tokenGetter();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
   }
   return config;
